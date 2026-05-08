@@ -46,7 +46,8 @@ def run_batch(
     timeout_seconds: int = 300,
     dry_run: bool = False,
     prompts_dir: Optional[Path] = None,
-) -> ClaudeFixResult:
+    session_id: Optional[str] = None,
+) -> tuple[ClaudeFixResult, Optional[str]]:
     pdir = prompts_dir or _PROMPTS_DIR
 
     if dry_run:
@@ -56,7 +57,7 @@ def run_batch(
                      for i in batch.issues],
             errors=[],
             summary="dry-run: no changes made",
-        )
+        ), None
 
     try:
         # Place playbook so Claude auto-discovers it
@@ -69,24 +70,24 @@ def run_batch(
         with get_connection(db_path) as conn:
             mark_batch_in_progress(conn, batch.batch_id)
 
-        raw_output = _invoke_claude(prompt, workspace, timeout_seconds)
+        raw_output = _invoke_claude(prompt, workspace, timeout_seconds, session_id=session_id)
         result = _parse_result(raw_output, batch)
+        new_session_id = raw_output.get("session_id")
 
         all_results = [
             {"issue_id": r.issue_id, "outcome": r.outcome, "detail": r.detail}
             for r in result.fixed + result.skipped + result.errors
         ]
         batch_outcome = "fixed" if result.fixed else ("failed" if result.errors else "needs_review")
-        session_id = raw_output.get("session_id")
 
         with get_connection(db_path) as conn:
             save_fix_results(conn, batch.batch_id, all_results)
             mark_batch_finished(
                 conn, batch.batch_id, batch_outcome,
-                claude_session_id=session_id,
+                claude_session_id=new_session_id,
             )
 
-        return result
+        return result, new_session_id
 
     except ClaudeInvocationError as exc:
         with get_connection(db_path) as conn:
@@ -99,7 +100,7 @@ def run_batch(
                 for i in batch.issues
             ],
             summary=f"Claude invocation failed: {exc}",
-        )
+        ), None
 
 
 def _build_prompt(batch: Batch, prompts_dir: Path) -> str:
@@ -122,10 +123,14 @@ def _build_prompt(batch: Batch, prompts_dir: Path) -> str:
     return template.replace("{ISSUE_BLOCK}", issue_block)
 
 
+SESSION_BATCH_LIMIT = 10  # reset session after this many batches to avoid context bloat
+
+
 def _invoke_claude(
     prompt: str,
     workspace_dir: Path,
     timeout: int,
+    session_id: Optional[str] = None,
 ) -> dict:
     cmd = [
         "claude",
@@ -136,8 +141,10 @@ def _invoke_claude(
         "--allowedTools", "Read,Edit,Bash(git diff:*)",
         "--max-turns", "10",
         "--model", "claude-sonnet-4-6",
-        prompt,
     ]
+    if session_id:
+        cmd += ["--resume", session_id]
+    cmd.append(prompt)
 
     try:
         proc = subprocess.run(

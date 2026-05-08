@@ -145,18 +145,37 @@ def run(
         batches = batches[:max_batches]
         console.print(f"[dim]Capped to {max_batches} batch(es) via --max-batches[/dim]")
 
+    # Session reuse — same session chain across batches, reset after limit
+    from orchestrator.runner import SESSION_BATCH_LIMIT
+    current_session_id: Optional[str] = None
+    session_batch_count = 0
+
     for i, batch in enumerate(batches, 1):
-        console.print(
-            f"\n[{i}/{len(batches)}] Batch [bold]{batch.batch_id[:8]}[/bold] "
-            f"rule=[cyan]{batch.rule}[/cyan]  file=[italic]{batch.file_path}[/italic]  "
-            f"issues=[bold]{len(batch.issues)}[/bold]"
+        session_tag = (
+            f" [dim](session {current_session_id[:8]}, "
+            f"batch {session_batch_count + 1}/{SESSION_BATCH_LIMIT})[/dim]"
+            if current_session_id else " [dim](new session)[/dim]"
         )
-        result = run_batch(
+        console.print(
+            f"\n[{i}/{len(batches)}] [bold]{batch.file_path}[/bold]"
+            f"  [cyan]{batch.rule}[/cyan]  {len(batch.issues)} issue(s){session_tag}"
+        )
+
+        result, new_session_id = run_batch(
             batch, ws, db_path,
             timeout_seconds=timeout,
             dry_run=dry_run,
+            session_id=current_session_id,
         )
-        print_batch_progress(batch, result)
+        print_batch_progress(result)
+
+        # Advance session chain; reset after limit
+        session_batch_count += 1
+        if session_batch_count >= SESSION_BATCH_LIMIT:
+            current_session_id = None
+            session_batch_count = 0
+        else:
+            current_session_id = new_session_id
 
     # 7. Final summary
     print_summary(db_path, project)

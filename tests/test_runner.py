@@ -173,7 +173,7 @@ def test_run_batch_dry_run_skips_all(tmp_path: Path) -> None:
     batch = make_batch(issues=[issue])
     db = _setup_db(tmp_path, issue, batch)
 
-    result = run_batch(batch, tmp_path / "workspace", db, dry_run=True)
+    result, session_id = run_batch(batch, tmp_path / "workspace", db, dry_run=True)
     assert len(result.skipped) == 1
     assert result.skipped[0].detail == "dry-run mode"
     assert result.fixed == []
@@ -196,7 +196,7 @@ def test_run_batch_success_updates_db(tmp_path: Path) -> None:
         fixed=[{"issue_id": "k1", "outcome": "fixed", "detail": "used PreparedStatement"}]
     )
     with patch("orchestrator.runner._invoke_claude", return_value=claude_output):
-        result = run_batch(batch, workspace, db, prompts_dir=prompts_dir)
+        result, session_id = run_batch(batch, workspace, db, prompts_dir=prompts_dir)
 
     assert len(result.fixed) == 1
     with get_connection(db) as conn:
@@ -223,7 +223,7 @@ def test_run_batch_invocation_error_marks_failed(tmp_path: Path) -> None:
         "orchestrator.runner._invoke_claude",
         side_effect=ClaudeInvocationError("claude exited 1"),
     ):
-        result = run_batch(batch, workspace, db, prompts_dir=prompts_dir)
+        result, session_id = run_batch(batch, workspace, db, prompts_dir=prompts_dir)
 
     assert len(result.errors) == 1
     with get_connection(db) as conn:
